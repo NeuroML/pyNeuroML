@@ -130,7 +130,7 @@ def _parse_arguments():
     shared_options = parser.add_argument_group(
         title="Shared options",
         description=(
-            "These options can be added to any of the " "mutually-exclusive options"
+            "These options can be added to any of the mutually-exclusive options"
         ),
     )
 
@@ -145,15 +145,14 @@ def _parse_arguments():
         metavar="MAX",
         default=DEFAULTS["default_java_max_memory"],
         help=(
-            "Java memory for jNeuroML, e.g. 400M, 2G (used in\n"
-            "-Xmx argument to java)"
+            "Java memory for jNeuroML, e.g. 400M, 2G (used in\n-Xmx argument to java)"
         ),
     )
     shared_options.add_argument(
         "-nogui",
         action="store_true",
         default=DEFAULTS["nogui"],
-        help=("Suppress GUI,\n" "i.e. show no plots, just save results"),
+        help=("Suppress GUI,\ni.e. show no plots, just save results"),
     )
 
     shared_options.add_argument(
@@ -270,38 +269,38 @@ def _parse_arguments():
     mut_exc_opts.add_argument(
         "-vertex",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to VERTEX format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto VERTEX format"),
     )
     mut_exc_opts.add_argument(
         "-xpp",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to XPPAUT format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto XPPAUT format"),
     )
     mut_exc_opts.add_argument(
         "-dnsim",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to DNsim format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto DNsim format"),
     )
     mut_exc_opts.add_argument(
         "-brian",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to Brian format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto Brian format"),
     )
     mut_exc_opts.add_argument(
         "-brian2",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to Brian2 format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto Brian2 format"),
     )
     # TODO: add run_lems_with_jneuroml_moose API function
     mut_exc_opts.add_argument(
         "-moose",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to Moose format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto Moose format"),
     )
     mut_exc_opts.add_argument(
         "-sbml",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to SBML format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto SBML format"),
     )
     mut_exc_opts.add_argument(
         "-sbml-sedml",
@@ -314,7 +313,7 @@ def _parse_arguments():
     mut_exc_opts.add_argument(
         "-matlab",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to MATLAB format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto MATLAB format"),
     )
     mut_exc_opts.add_argument(
         "-cvode",
@@ -327,12 +326,12 @@ def _parse_arguments():
     mut_exc_opts.add_argument(
         "-nineml",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to NineML format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto NineML format"),
     )
     mut_exc_opts.add_argument(
         "-spineml",
         action="store_true",
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to SpineML format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto SpineML format"),
     )
     mut_exc_opts.add_argument(
         "-sbml-import",
@@ -359,7 +358,7 @@ def _parse_arguments():
         "-vhdl",
         metavar=("neuronid", "<LEMS file>"),
         nargs=2,
-        help=("(Via jNeuroML) Load a LEMS file, and convert it\n" "to VHDL format"),
+        help=("(Via jNeuroML) Load a LEMS file, and convert it\nto VHDL format"),
     )
     mut_exc_opts.add_argument(
         "-graph",
@@ -376,8 +375,7 @@ def _parse_arguments():
         "-lems-graph",
         action="store_true",
         help=(
-            "(Via jNeuroML) Load LEMS file, and convert it to a \n"
-            "graph using GraphViz."
+            "(Via jNeuroML) Load LEMS file, and convert it to a \ngraph using GraphViz."
         ),
     )
     mut_exc_opts.add_argument(
@@ -392,12 +390,12 @@ def _parse_arguments():
     mut_exc_opts.add_argument(
         "-validate",
         action="store_true",
-        help=("(Via jNeuroML) Validate NeuroML2 file(s) against the\n" "latest Schema"),
+        help=("(Via jNeuroML) Validate NeuroML2 file(s) against the\nlatest Schema"),
     )
     mut_exc_opts.add_argument(
         "-validatev1",
         action="store_true",
-        help=("(Via jNeuroML) Validate NeuroML file(s) against the\n" "v1.8.1 Schema"),
+        help=("(Via jNeuroML) Validate NeuroML file(s) against the\nv1.8.1 Schema"),
     )
     mut_exc_opts.add_argument(
         "-validate-sbml",
@@ -567,7 +565,7 @@ def _evaluate_arguments(args):
 
     # Deal with the SBML validation option which doesn't call run_jneuroml
     if args.validate_sbml or args.validate_sbml_units:
-        file_types = ["sbml","xml"]
+        file_types = ["sbml", "xml"]
         try:
             from pyneuroml.sbml import validate_sbml_files
         except Exception:
@@ -672,13 +670,13 @@ def _evaluate_arguments(args):
     # TODO: handle these better
     if args.sbml_import or args.sbml_import_units or args.vhdl:
         if args.sbml_import:
-            file_types = ["sbml"]
+            file_types = ["sbml", "xml"]
             pre_args = "-sbml-import"
             f = args.sbml_import[0]
             post_args = " ".join(args.sbml_import[1:])
             confirm_file_type(f, file_types, sys_error=True)
         elif args.sbml_import_units:
-            file_types = ["sbml"]
+            file_types = ["sbml", "xml"]
             pre_args = "-smbl-import-units"
             f = args.sbml_import_units[0]
             post_args = " ".join(args.sbml_import_units[1:])
@@ -874,13 +872,13 @@ def _evaluate_arguments(args):
 
             exit(0)
         elif args.validate:
-            file_types = ["nml"]
+            file_types = ["nml", "xml"]
             pre_args = "-validate"
             exit_on_fail = True
             run_multi = True
 
         elif args.validatev1:
-            file_types = ["nml"]
+            file_types = ["nml", "xml"]
             pre_args = "-validatev1"
             exit_on_fail = True
             run_multi = True
@@ -944,6 +942,12 @@ def reload_standard_dat_file(file_name: str) -> typing.Tuple[dict, list]:
     :type file_name: str
     :returns: tuple of (data, column names)
     """
+    warnings.warn(
+        "This function will be removed in the future. Please prefer pyneuroml.utils.simdata.load_traces_from_data_file.",
+        FutureWarning,
+        stacklevel=2,
+    )
+
     with open(file_name) as dat_file:
         data = {}  # type: dict
         indices = []  # type: list
