@@ -334,7 +334,19 @@ def generate_channel_density_plots(
             else:
                 mins[cd.ion_channel] = dens_min
 
-        for ion_channel in na_ions + k_ions + ca_ions + other_ions:
+        # within each ion group, order channels by max conductance density,
+        # highest first (ties ordered by name)
+        def _by_max_density(channels):
+            return sorted(channels, key=lambda ch: (-maxes[ch], ch))
+
+        ordered_ion_channels = (
+            _by_max_density(na_ions)
+            + _by_max_density(k_ions)
+            + _by_max_density(ca_ions)
+            + _by_max_density(other_ions)
+        )
+
+        for ion_channel in ordered_ion_channels:
             col = get_ion_color(ions[ion_channel])
             info[ion_channel] = {"max": maxes[ion_channel], "min": mins[ion_channel]}
 
@@ -386,7 +398,7 @@ def generate_channel_density_plots(
             + "</svg>\n"
         )
 
-        print(sb)
+        logger.debug(sb)
         # keep the original file name when there is only one cell, but include
         # the cell id when there are more so that files are not overwritten
         if len(cell_elements) == 1:
@@ -401,7 +413,7 @@ def generate_channel_density_plots(
         sf.close()
         logger.info("Written to %s" % os.path.abspath(svg_file))
 
-        pp.pprint(all_info)
+        logger.debug(pp.pformat(all_info))
 
     return svg_files, all_info
 

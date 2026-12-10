@@ -189,3 +189,5 @@ coverage.xml
 
 /tests/temp_nml2py*
 /.coverage*
+/HL23PV.cell.nml.md
+/HL23PV.cell.nml_channeldens.svg

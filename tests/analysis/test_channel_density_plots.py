@@ -9,6 +9,7 @@ Copyright 2023 NeuroML contributors
 
 import logging
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -317,3 +318,35 @@ class TestChannelDensityPlotsSmallCell(unittest.TestCase):
         for call in morph_plot.call_args_list:
             self.assertEqual(call.kwargs["datamin"], 1.0)
             self.assertEqual(call.kwargs["datamax"], 2.0)
+
+    def test_generate_channel_density_plots_row_order(self):
+        """Rows are grouped by ion, highest max density first within a group."""
+        cell = _make_cell()
+        mp = cell.biophysical_properties.membrane_properties
+        for ion_channel, dens in [
+            ("KChanLow", "10 S_per_m2"),
+            ("KChanHigh", "1000 S_per_m2"),
+        ]:
+            mp.channel_densities.append(
+                neuroml.ChannelDensity(
+                    id=f"{ion_channel}_soma",
+                    ion_channel=ion_channel,
+                    cond_density=dens,
+                    erev="-77 mV",
+                    segment_groups="soma_group",
+                    ion="k",
+                )
+            )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nml_file = _write_doc(tmpdir, [cell])
+            svg_files, _ = generate_channel_density_plots(
+                nml_file, target_directory=tmpdir
+            )
+            with open(svg_files[0]) as f:
+                svg = f.read()
+
+        # each bar is preceded by a "<!-- row ion_channel: ..." comment
+        rows = re.findall(r"<!-- \d+ (\S+):", svg)
+        self.assertEqual(
+            rows, ["NaChan", "KChanHigh", "KChan", "KChanLow", "CaChan", "LeakChan"]
+        )
