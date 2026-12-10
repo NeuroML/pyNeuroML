@@ -12,6 +12,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from pyneuroml.analysis.CellAnalysis import CellAnalysis, cell_analysis_runner
 
@@ -127,6 +128,61 @@ class TestCellAnalysis(unittest.TestCase):
         self.assertIn("| Id | Ion channel |", details)
         self.assertIn("### Conductance density ranges", details)
         self.assertIn("### Reversal potentials and capacitances", details)
+
+    def test_clamp_timings(self):
+        """Slow channels get a clamp of ~4 x max tau, split 10/80/10 %."""
+        t = CellAnalysis._clamp_timings(854)
+        self.assertEqual(t["clampDuration"], 3400)
+        self.assertEqual(t["clampDelay"], 425)
+        self.assertEqual(t["duration"], 4250)
+        self.assertAlmostEqual(0.000025 * t["duration"] * t["scaleDt"], 0.01)
+        # never shorter than 100 ms; no change to dt for short runs
+        t = CellAnalysis._clamp_timings(25)
+        self.assertEqual(t["clampDuration"], 100)
+        self.assertEqual(t["clampDelay"], 12.5)
+        self.assertEqual(t["duration"], 125)
+        self.assertEqual(t["scaleDt"], 1)
+
+    def test_max_tau(self):
+        """Max tau (ms) over all gates, only at clamp potentials where the
+        channel passes a significant current."""
+        from types import SimpleNamespace
+
+        channel = SimpleNamespace(
+            id="ch",
+            gates=[
+                SimpleNamespace(id="m", instances=3, sub_gates=None),
+                SimpleNamespace(
+                    id="h",
+                    instances=1,
+                    sub_gates=[SimpleNamespace(id="hf"), SimpleNamespace(id="hs")],
+                ),
+            ],
+        )
+        p = "rampCellPop0[0]/test/ch"
+        results = {
+            # V: -100, -50, 0, 50 mV
+            "rampCellPop0[0]/v": [-0.1, -0.05, 0, 0.05],
+            f"{p}/m/tau": [0.001, 0.002, 0.003, 0.001],
+            f"{p}/h/hf/tau": [0.010, 0.008, 0.004, 0.002],
+            # very slow, but only where the channel passes no current
+            f"{p}/h/hs/tau": [0.900, 0.030, 0.015, 0.010],
+        }
+        hold_v = [-0.1, -0.05, 0, 0.05]
+        iv_data = {
+            "hold_v": hold_v,
+            "i_peak": dict(zip(hold_v, [0, -0.5e-12, 1e-12, 2e-12])),
+            "i_steady": dict(zip(hold_v, [0, 0, 0.1e-12, 0.01e-15])),
+        }
+        # -100 mV: no current; 50 mV is used, but taus are short there
+        self.assertAlmostEqual(CellAnalysis._max_tau_ms(channel, results, iv_data), 30)
+
+        # no current at all: all clamp potentials used
+        for v in hold_v:
+            iv_data["i_peak"][v] = iv_data["i_steady"][v] = 0
+        self.assertAlmostEqual(
+            CellAnalysis._max_tau_ms(channel, results, iv_data), 900
+        )
 
     def test_channel_info(self):
         """The Channel info section has plots for each channel with gates."""

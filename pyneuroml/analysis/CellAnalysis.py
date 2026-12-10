@@ -56,6 +56,24 @@ CELL_ANALYSIS_CLI_DEFAULTS = {
     "noChannelInfo": False,
 }
 
+# Voltage range (mV) for the channel info plots (voltage clamps & ramp):
+# CLAMP_MIN_V to CLAMP_MAX_V in steps of CLAMP_STEP_V, starting at
+# CLAMP_MIN_V_LOW_EREV instead if the reversal potential is <= -100 mV
+CLAMP_MIN_V = -100
+CLAMP_MIN_V_LOW_EREV = -120
+CLAMP_MAX_V = 80
+CLAMP_STEP_V = 5
+
+# Channels with any gate time course (tau) at or above this (ms) get longer
+# voltage clamps in the channel info plots
+SLOW_TAU_MS = 20
+# Only clamp potentials where the channel's current is at least this fraction
+# of its largest current are used to find the max tau
+CURRENT_THRESHOLD = 0.01
+# Max time step (ms) for those longer simulations (NML2ChannelAnalysis scales
+# the time step with the simulation duration)
+MAX_SLOW_DT_MS = 0.01
+
 # A report is a list of blocks: ("markdown", text) or ("image", file path)
 ReportBlock = typing.Tuple[str, str]
 
@@ -322,6 +340,95 @@ class CellAnalysis:
                 channels.setdefault(channel.id, channel)
         return channels
 
+    @staticmethod
+    def _run_channel_simulations(
+        channel: typing.Any, a: typing.Any
+    ) -> typing.Dict[str, typing.Any]:
+        """Generate the NML2ChannelAnalysis LEMS file for a channel and run it
+        in jNeuroML (in the current OUTPUT_DIR/working directory).
+
+        :returns: results of the simulation
+        """
+        lems_file = nml2_channel_analysis.make_lems_file(channel, a)
+        results = pynml.run_lems_with_jneuroml(
+            lems_file,
+            nogui=True,
+            load_saved_data=True,
+            plot=False,
+            verbose=False,
+            exit_on_fail=False,
+        )
+        if not results:
+            raise RuntimeError(f"jNeuroML failed to run {lems_file}")
+        return results
+
+    @staticmethod
+    def _max_tau_ms(
+        channel: typing.Any,
+        results: typing.Dict[str, typing.Any],
+        iv_data: typing.Dict[str, typing.Any],
+    ) -> float:
+        """Largest time course (ms) of any gate of the channel, at the
+        clamp potentials where the channel passes a significant current.
+
+        A clamp potential is used if the peak or steady state current there
+        is at least CURRENT_THRESHOLD of the largest (peak or steady state)
+        current at any clamp potential. A very slow gate at potentials where
+        the channel passes (almost) no current, e.g. recovery from
+        inactivation at hyperpolarised potentials, has no visible effect on
+        the currents in the voltage clamps.
+
+        :param results: results of the NML2ChannelAnalysis simulation
+        :param iv_data: IV curve data computed from these results, from
+            :py:func:`pyneuroml.analysis.NML2ChannelAnalysis.compute_iv_curve`
+        """
+        prefix = f"rampCellPop0[0]/test/{channel.id}"
+        ramp_v = results[nml2_channel_analysis.V]
+        hold_v = iv_data["hold_v"]
+
+        current = {
+            v: max(abs(iv_data["i_peak"][v]), abs(iv_data["i_steady"][v] or 0))
+            for v in hold_v
+        }
+        max_current = max(current.values(), default=0)
+        if max_current > 0:
+            clamp_vs = [
+                v for v in hold_v if current[v] >= CURRENT_THRESHOLD * max_current
+            ]
+        else:
+            clamp_vs = list(hold_v)
+
+        # points on the voltage ramp nearest the clamp potentials
+        indices = [
+            min(range(len(ramp_v)), key=lambda i: abs(ramp_v[i] - v))
+            for v in clamp_vs
+        ]
+
+        max_tau = 0.0
+        for g in nml2_channel_analysis.get_channel_gates(channel):
+            taus = results.get(f"{prefix}/{g}/tau", [])
+            for i in indices:
+                if i < len(taus):
+                    max_tau = max(max_tau, taus[i] * 1000)
+        return max_tau
+
+    @staticmethod
+    def _clamp_timings(max_tau_ms: float) -> typing.Dict[str, float]:
+        """Voltage clamp timings for a slow channel: a clamp duration of
+        about 4 times the max tau (rounded to the nearest 100 ms), with the
+        same 10%/80%/10% (off/on/off) split as the defaults. The time step
+        is kept at or below MAX_SLOW_DT_MS."""
+        clamp_duration = max(100, round(4 * max_tau_ms / 100) * 100)
+        duration = clamp_duration * 10 / 8
+        # NML2ChannelAnalysis uses dt = 0.000025 * duration * scaleDt
+        default_dt = 0.000025 * duration
+        return {
+            "clampDuration": clamp_duration,
+            "clampDelay": clamp_duration / 8,
+            "duration": duration,
+            "scaleDt": min(1, MAX_SLOW_DT_MS / default_dt),
+        }
+
     def _analyse_channel(
         self, channel: typing.Any, erev_mv: float, ion: str, run_dir: str
     ) -> typing.List[str]:
@@ -336,12 +443,19 @@ class CellAnalysis:
         :param run_dir: directory to generate and run the LEMS files in
         :returns: list of figure files (one, with the grid of plots)
         """
-        a = build_namespace(
-            nml2_channel_analysis.DEFAULTS,
-            temperature=self.temperature,
-            erev=erev_mv,
-            ivCurve=True,
-        )
+        def channel_analysis_args(**kwargs):
+            return build_namespace(
+                nml2_channel_analysis.DEFAULTS,
+                temperature=self.temperature,
+                erev=erev_mv,
+                ivCurve=True,
+                minV=CLAMP_MIN_V_LOW_EREV if erev_mv <= -100 else CLAMP_MIN_V,
+                maxV=CLAMP_MAX_V,
+                stepTargetVoltage=CLAMP_STEP_V,
+                **kwargs,
+            )
+
+        a = channel_analysis_args()
         figures = []
         # NML2ChannelAnalysis writes its LEMS files to OUTPUT_DIR and some
         # data files to the working directory: keep both in run_dir
@@ -350,19 +464,22 @@ class CellAnalysis:
         try:
             nml2_channel_analysis.OUTPUT_DIR = run_dir
             os.chdir(run_dir)
-            lems_file = nml2_channel_analysis.make_lems_file(channel, a)
-            results = pynml.run_lems_with_jneuroml(
-                lems_file,
-                nogui=True,
-                load_saved_data=True,
-                plot=False,
-                verbose=False,
-                exit_on_fail=False,
-            )
-            if not results:
-                raise RuntimeError(f"jNeuroML failed to run {lems_file}")
-
+            results = self._run_channel_simulations(channel, a)
             iv_data = nml2_channel_analysis.compute_iv_curve(channel, a, results)
+
+            # for slow channels (where they pass current), lengthen the
+            # voltage clamp so the currents can (nearly) reach steady state
+            max_tau = self._max_tau_ms(channel, results, iv_data)
+            if max_tau >= SLOW_TAU_MS:
+                timings = self._clamp_timings(max_tau)
+                self.print_(
+                    f"  Max tau of {channel.id}: {max_tau:.1f} ms; using clamp "
+                    f"delay/duration {timings['clampDelay']}/"
+                    f"{timings['clampDuration']} ms"
+                )
+                a = channel_analysis_args(**timings)
+                results = self._run_channel_simulations(channel, a)
+                iv_data = nml2_channel_analysis.compute_iv_curve(channel, a, results)
 
             # 2x2 grid: time course & steady state on top, clamp currents &
             # IV curves below
@@ -380,6 +497,7 @@ class CellAnalysis:
                 iv_data["times"],
                 iv_data["currents"],
                 ax=axes[1, 0],
+                linewidth=0.6,
             )
             axes[1, 0].set_title("Currents at clamped potentials")
             nml2_channel_analysis.plot_iv_curve(
@@ -388,6 +506,8 @@ class CellAnalysis:
                 iv_data["i_peak"],
                 "ko-",
                 label="Peak currents",
+                markersize=3,
+                linewidth=1,
                 ax=axes[1, 1],
             )
             nml2_channel_analysis.plot_iv_curve(
@@ -397,6 +517,8 @@ class CellAnalysis:
                 "ro-",
                 same_fig=True,
                 label="Steady state currents",
+                markersize=3,
+                linewidth=1,
                 ax=axes[1, 1],
             )
             axes[1, 1].axvline(

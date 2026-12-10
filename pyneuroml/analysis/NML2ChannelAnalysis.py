@@ -13,6 +13,7 @@ import sys
 import typing
 
 import airspeed
+import matplotlib
 import matplotlib.pyplot as plt
 import neuroml
 
@@ -766,10 +767,15 @@ def plot_iv_curves(channel, a, iv_data, grid=True):
     )
 
 
-def plot_iv_curve_vm(channel, a, hold_v, times, currents, grid=True, ax=None):
+def plot_iv_curve_vm(
+    channel, a, hold_v, times, currents, grid=True, ax=None, linewidth=None
+):
     """Plot the currents through a channel at each clamped potential.
 
-    :param ax: matplotlib axes to plot on. If None, a new figure is created
+    :param ax: matplotlib axes to plot on. If None, a new figure is created,
+        with a legend for the clamped potentials. If given, a colour bar is
+        used for these instead (so many potentials can be shown)
+    :param linewidth: width of the lines (None: matplotlib default)
     """
     given_ax = ax is not None
     _new_or_given_axes(
@@ -789,12 +795,27 @@ def plot_iv_curve_vm(channel, a, hold_v, times, currents, grid=True, ax=None):
             [i * 1e12 for i in currents[v]],
             color=col,
             linestyle="-",
+            linewidth=linewidth,
             label="%s mV" % (v * 1000),
         )
 
     if given_ax:
-        # keep the legend inside the given axes, so it doesn't overlap others
-        ax.legend(loc="best", fontsize="x-small", ncol=2, framealpha=0.5)
+        # colour bar for the clamped potentials (same colours as the lines)
+        if len(hold_v) > 0:
+            cmap = matplotlib.colors.LinearSegmentedColormap.from_list(
+                "clamp_v",
+                [
+                    get_colour_hex(float(i) / len(hold_v))
+                    for i in range(len(hold_v))
+                ],
+            )
+            norm = matplotlib.colors.Normalize(
+                vmin=hold_v[0] * 1000, vmax=hold_v[-1] * 1000
+            )
+            cbar = plt.colorbar(
+                matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax
+            )
+            cbar.set_label("Clamped potential (mV)")
     else:
         box = ax.get_position()
         ax.set_position([box.x0, box.y0, box.width * 0.8, box.height])
