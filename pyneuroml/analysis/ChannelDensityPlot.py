@@ -97,14 +97,24 @@ def channel_density_plotter_process_args():
     return parser.parse_args()
 
 
-def _get_rect(ion_channel, row, max_, min_, r, g, b, extras=False):
-    if max_ == 0:
+def _log_scale_position(value: float) -> float:
+    """Get log10 of a density, clamped to the [start, stop] range of the plot.
+
+    Zero (or negative) densities are placed at the start of the scale.
+    """
+    if value <= 0:
+        return start
+    return min(max(math.log10(value), start), stop)
+
+
+def _get_rect(ion_channel, row, max_, min_, color, extras=False):
+    if max_ <= 0:
         return ""
 
     sb = ""
 
-    lmin = max(math.log10(min_), start)
-    lmax = min(math.log10(max_), stop)
+    lmin = _log_scale_position(min_)
+    lmax = _log_scale_position(max_)
     xmin = width * (lmin - start) / order
     xmax = width * (lmax - start) / order
     offset = (height + spacing) * row
@@ -124,13 +134,9 @@ def _get_rect(ion_channel, row, max_, min_, r, g, b, extras=False):
         + str(width)
         + '" height="'
         + str(height)
-        + '" style="fill:rgb('
-        + str(r)
-        + ","
-        + str(g)
-        + ","
-        + str(b)
-        + ');stroke-width:0;stroke:rgb(10,10,10)"/>\n'
+        + '" style="fill:'
+        + color
+        + ';stroke-width:0;stroke:rgb(10,10,10)"/>\n'
     )
 
     text = "%s: " % (
@@ -239,16 +245,18 @@ def generate_channel_density_plots(
         ca_ions = []
         other_ions = []
 
-        if isinstance(cell, Cell2CaPools):
-            cds = (
-                cell.biophysical_properties2_ca_pools.membrane_properties2_ca_pools.channel_densities
-                + cell.biophysical_properties2_ca_pools.membrane_properties2_ca_pools.channel_density_nernsts
+        membrane_properties = _get_membrane_properties(cell)
+        if membrane_properties is None:
+            logger.warning(
+                "No membrane properties found on cell %s, skipping" % cell.id
             )
-        elif isinstance(cell, Cell):
-            cds = (
-                cell.biophysical_properties.membrane_properties.channel_densities
-                + cell.biophysical_properties.membrane_properties.channel_density_nernsts
-            )
+            continue
+
+        cds = [
+            cd
+            for cds_for_channel in get_channel_densities(cell).values()
+            for cd in cds_for_channel
+        ]
 
         epas = None
         ena = None
@@ -257,10 +265,31 @@ def generate_channel_density_plots(
         eca = None
 
         for cd in cds:
-            dens_si = get_value_in_si(cd.cond_density)
+            cd_type = cd.__class__.__name__
+            if getattr(cd, "cond_density", None) is not None:
+                dens_min = dens_max = get_value_in_si(cd.cond_density)
+                dens_str = cd.cond_density
+            elif "NonUniform" in cd_type and "GHK" not in cd_type:
+                values = list(get_conductance_density_for_segments(cell, cd).values())
+                if len(values) == 0:
+                    logger.warning(
+                        "Channel density %s is not present on any segment, skipping"
+                        % cd.id
+                    )
+                    continue
+                dens_min = min(values)
+                dens_max = max(values)
+                dens_str = "%s -> %s (non uniform)" % (dens_min, dens_max)
+            else:
+                logger.warning(
+                    "Channel density %s (%s) is specified by permeability, not conductance density: not included in plot"
+                    % (cd.id, cd_type)
+                )
+                continue
+
             logger.info(
-                "cd: %s, ion_channel: %s, ion: %s, density: %s (SI: %s)"
-                % (cd.id, cd.ion_channel, cd.ion, cd.cond_density, dens_si)
+                "cd: %s, ion_channel: %s, ion: %s, density: %s (SI: %s -> %s)"
+                % (cd.id, cd.ion_channel, cd.ion, dens_str, dens_min, dens_max)
             )
 
             ions[cd.ion_channel] = cd.ion
@@ -295,15 +324,15 @@ def generate_channel_density_plots(
                     info["eh"] = erev_V
 
             if cd.ion_channel in maxes:
-                if dens_si > maxes[cd.ion_channel]:
-                    maxes[cd.ion_channel] = dens_si
+                if dens_max > maxes[cd.ion_channel]:
+                    maxes[cd.ion_channel] = dens_max
             else:
-                maxes[cd.ion_channel] = dens_si
+                maxes[cd.ion_channel] = dens_max
             if cd.ion_channel in mins:
-                if dens_si < mins[cd.ion_channel]:
-                    mins[cd.ion_channel] = dens_si
+                if dens_min < mins[cd.ion_channel]:
+                    mins[cd.ion_channel] = dens_min
             else:
-                mins[cd.ion_channel] = dens_si
+                mins[cd.ion_channel] = dens_min
 
         for ion_channel in na_ions + k_ions + ca_ions + other_ions:
             col = get_ion_color(ions[ion_channel])
@@ -315,9 +344,7 @@ def generate_channel_density_plots(
                     row,
                     maxes[ion_channel],
                     mins[ion_channel],
-                    col[0],
-                    col[1],
-                    col[2],
+                    col,
                     text_densities,
                 )
                 row += 1
@@ -339,9 +366,7 @@ def generate_channel_density_plots(
                 sb += add_text(row, "E pas = %s" % epas)
                 row += 1
 
-            for (
-                sc
-            ) in cell.biophysical_properties.membrane_properties.specific_capacitances:
+            for sc in membrane_properties.specific_capacitances:
                 sb += add_text(row, "C (%s) = %s" % (sc.segment_groups, sc.value))
 
                 info["specific_capacitance_%s" % sc.segment_groups] = get_value_in_si(
@@ -362,9 +387,14 @@ def generate_channel_density_plots(
         )
 
         print(sb)
-        svg_file = nml2_file + "_channeldens.svg"
+        # keep the original file name when there is only one cell, but include
+        # the cell id when there are more so that files are not overwritten
+        if len(cell_elements) == 1:
+            svg_file = nml2_file + "_channeldens.svg"
+        else:
+            svg_file = "%s_%s_channeldens.svg" % (nml2_file, cell.id)
         if target_directory:
-            svg_file = target_directory + "/" + svg_file.split("/")[-1]
+            svg_file = os.path.join(target_directory, os.path.basename(svg_file))
         svg_files.append(svg_file)
         sf = open(svg_file, "w")
         sf.write(sb)
@@ -381,6 +411,20 @@ def add_text(row, text):
         '<text x="%s" y="%s" fill="black" font-family="Arial" font-size="12">%s</text>\n'
         % (width / 3.0, (height + spacing) * (row + 0.5), text)
     )
+
+
+def _get_membrane_properties(cell: Cell):
+    """Get the membrane properties of a Cell or Cell2CaPools.
+
+    :param cell: a NeuroML Cell or Cell2CaPools
+    :returns: the MembraneProperties (or MembraneProperties2CaPools) object,
+        or None if the cell has no biophysical properties
+    """
+    if isinstance(cell, Cell2CaPools):
+        biophys = cell.biophysical_properties2_ca_pools
+        return biophys.membrane_properties2_ca_pools if biophys else None
+    biophys = cell.biophysical_properties
+    return biophys.membrane_properties if biophys else None
 
 
 def get_channel_densities(
@@ -411,9 +455,10 @@ def get_channel_densities(
     # order matters because if two channel densities apply conductances to same
     # segments, only the latest value is applied
     channel_densities = OrderedDict()  # type: typing.Dict[str, typing.List[typing.Any]]
-    dens = nml_cell.biophysical_properties.membrane_properties.info(
-        show_contents=True, return_format="dict"
-    )
+    membrane_properties = _get_membrane_properties(nml_cell)
+    if membrane_properties is None:
+        return channel_densities
+    dens = membrane_properties.info(show_contents=True, return_format="dict")
     for name, obj in dens.items():
         logger.debug(f"Name: {name}")
         # channel_densities; channel_density_nernsts, etc
@@ -442,7 +487,9 @@ def get_conductance_density_for_segments(
         ChannelDensityNonUniformGHK,
         ChannelDensityNonUniformNernst,
     ],
-    seg_ids: typing.Optional[typing.Union[str, typing.List[str]]] = None,
+    seg_ids: typing.Optional[
+        typing.Union[int, str, typing.List[typing.Union[int, str]]]
+    ] = None,
 ) -> typing.Dict[int, float]:
     """Get conductance density for provided segments to be able to generate a
     morphology plot.
@@ -464,7 +511,7 @@ def get_conductance_density_for_segments(
     :type cell: Cell
     :param seg_ids: segment id or list of segment ids to report, if None,
         report on all segments that channel density is present
-    :type seg_ids: None or str or list(str)
+    :type seg_ids: None or int or str or list(int or str)
     :param channel_density: a channel density object
     :type channel_density: ChannelDensityGHK or ChannelDensityGHK2 or ChannelDensityVShift or ChannelDensityNernst or ChannelDensityNernstCa2 or ChannelDensityNonUniform or ChannelDensityNonUniformGHK or ChannelDensityNonUniformNernst,
     :returns: dictionary with keys as segment ids and the conductance density
@@ -476,32 +523,31 @@ def get_conductance_density_for_segments(
     data = {}
     segments = []
 
-    # for uniform
-    try:
-        seg_group_name = channel_density.segment_groups
-    # for NonUniform
-    except AttributeError:
-        seg_group_name = channel_density.variable_parameters[0].segment_groups
-    seg_group = cell.get_segment_group(seg_group_name)
-    segments = cell.get_all_segments_in_group(seg_group)
+    # non uniform channel densities do not have segment/segmentGroup
+    # attributes: these are specified on their variable parameters
+    is_non_uniform = "NonUniform" in channel_density.__class__.__name__
 
-    # add any segments explicitly listed
-    try:
-        segments.extend(channel_density.segments)
-    except TypeError:
-        pass
-    # non uniform channel densities do not have a segments child element
-    except AttributeError:
-        pass
+    if is_non_uniform:
+        seg_group_name = channel_density.variable_parameters[0].segment_groups
+        seg_group = cell.get_segment_group(seg_group_name)
+        segments = list(cell.get_all_segments_in_group(seg_group))
+    elif getattr(channel_density, "segments", None) is not None:
+        # a single segment was specified: this takes precedence over the
+        # segment group, which defaults to "all"
+        segments = [int(channel_density.segments)]
+    else:
+        # note: copy the list since get_all_segments_in_group's return value
+        # is cached
+        segments = list(cell.get_all_segments_in_group(channel_density.segment_groups))
 
     # filter to seg_ids
     if seg_ids is not None:
-        if isinstance(seg_ids, str):
-            segments = [seg_ids]
-        else:
-            segments = list(set(seg_ids) & set(segments))
+        if isinstance(seg_ids, (int, str)):
+            seg_ids = [seg_ids]
+        requested = {int(s) for s in seg_ids}
+        segments = [s for s in segments if s in requested]
 
-    if "NonUniform" not in channel_density.__class__.__name__:
+    if not is_non_uniform:
         logger.debug(f"Got a uniform channel density: {channel_density.id}")
 
         for seg in cell.morphology.segments:
@@ -693,6 +739,7 @@ def plot_channel_densities(
                         overlay_data_label="(S/m2)",
                         save_to_file=f"{tgt_dir}{cell.id}_{cd.id}.cd.png",
                         datamin=ymin,
+                        datamax=ymax,
                         plane2d=plane2d,
                         nogui=not show_plots_already,
                         colormap_name=colormap_name_to_pass,
@@ -794,6 +841,7 @@ def plot_channel_densities(
                     overlay_data_label="(S/m2)",
                     save_to_file=f"{tgt_dir}{cell.id}_{ion_channel}.ion.png",
                     datamin=ymin,
+                    datamax=ymax,
                     plane2d=plane2d,
                     nogui=not show_plots_already,
                     colormap_name=colormap_name_to_pass,
