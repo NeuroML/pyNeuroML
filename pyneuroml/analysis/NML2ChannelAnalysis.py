@@ -481,12 +481,14 @@ def get_channel_gates(
         "gate_fractionals",
     ]:
         if hasattr(channel, gates):
-            if gates == "gate_fractionals":
-                for g in getattr(channel, gates):
-                    for sg in g.sub_gates:
+            for g in getattr(channel, gates):
+                # fractional gates (<gateFractional>, or <gate
+                # type="gateFractional">) are made up of sub gates
+                sub_gates = getattr(g, "sub_gates", None)
+                if sub_gates:
+                    for sg in sub_gates:
                         channel_gates.append(str("%s/%s" % (g.id, sg.id)))
-            else:
-                for g in getattr(channel, gates):
+                else:
                     channel_gates.append(g.id)
     # print('- Found gates: %s'%channel_gates)
     return channel_gates
@@ -583,11 +585,25 @@ def plot_channel(channel, a, results, iv_data=None, grid=True):
         plot_iv_curves(channel, a, iv_data)
 
 
-def plot_kinetics(channel, a, results, grid=True):
-    plt.figure()
-    plt.get_current_fig_manager().set_window_title(
+def _new_or_given_axes(ax, window_title):
+    """Plot on the given axes if one is given, otherwise in a new figure
+    with the given window title."""
+    if ax is not None:
+        plt.sca(ax)
+    else:
+        plt.figure()
+        plt.get_current_fig_manager().set_window_title(window_title)
+
+
+def plot_kinetics(channel, a, results, grid=True, ax=None):
+    """Plot the time course(s) of the gates of a channel.
+
+    :param ax: matplotlib axes to plot on. If None, a new figure is created
+    """
+    _new_or_given_axes(
+        ax,
         ("Time course(s) of activation variables of %s from %s at %s degC")
-        % (channel.id, channel.file, a.temperature)
+        % (channel.id, channel.file, a.temperature),
     )
 
     plt.xlabel("Membrane potential (mV)")
@@ -626,11 +642,15 @@ def plot_kinetics(channel, a, results, grid=True):
         save_fig("%s.tau.png" % channel.id)
 
 
-def plot_steady_state(channel, a, results, grid=True):
-    plt.figure()
-    plt.get_current_fig_manager().set_window_title(
+def plot_steady_state(channel, a, results, grid=True, ax=None):
+    """Plot the steady state(s) of the gates of a channel.
+
+    :param ax: matplotlib axes to plot on. If None, a new figure is created
+    """
+    _new_or_given_axes(
+        ax,
         ("Steady state(s) of activation variables of %s from %s at %s degC")
-        % (channel.id, channel.file, a.temperature)
+        % (channel.id, channel.file, a.temperature),
     )
     plt.xlabel("Membrane potential (mV)")
     plt.ylabel("Steady state - inf")
@@ -746,14 +766,18 @@ def plot_iv_curves(channel, a, iv_data, grid=True):
     )
 
 
-def plot_iv_curve_vm(channel, a, hold_v, times, currents, grid=True):
-    # Holding potentials
-    plt.figure()
-    ax = plt.subplot(111)
-    plt.get_current_fig_manager().set_window_title(
+def plot_iv_curve_vm(channel, a, hold_v, times, currents, grid=True, ax=None):
+    """Plot the currents through a channel at each clamped potential.
+
+    :param ax: matplotlib axes to plot on. If None, a new figure is created
+    """
+    given_ax = ax is not None
+    _new_or_given_axes(
+        ax,
         ("Currents through voltage clamp for %s from %s at %s degC, erev: %s V")
-        % (channel.id, channel.file, a.temperature, a.erev)
+        % (channel.id, channel.file, a.temperature, a.erev),
     )
+    ax = plt.gca()
     plt.xlabel("Time (ms)")
     plt.ylabel("Current (pA)")
     plt.grid("on" if grid else "off")
@@ -768,16 +792,19 @@ def plot_iv_curve_vm(channel, a, hold_v, times, currents, grid=True):
             label="%s mV" % (v * 1000),
         )
 
-    box = ax.get_position()
-    ax.set_position([box.x0, box.y0, box.width * 0.8, box.height])
-    # Put a legend to the right of the current axis
-    ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
+    if given_ax:
+        # keep the legend inside the given axes, so it doesn't overlap others
+        ax.legend(loc="best", fontsize="x-small", ncol=2, framealpha=0.5)
+    else:
+        box = ax.get_position()
+        ax.set_position([box.x0, box.y0, box.width * 0.8, box.height])
+        # Put a legend to the right of the current axis
+        ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
 
 
-def make_iv_curve_fig(a, grid=True):
-    plt.figure()
-    plt.get_current_fig_manager().set_window_title(
-        "Currents vs. holding potentials at erev = %s V" % a.erev
+def make_iv_curve_fig(a, grid=True, ax=None):
+    _new_or_given_axes(
+        ax, "Currents vs. holding potentials at erev = %s V" % a.erev
     )
     plt.xlabel("Membrane potential (mV)")
     plt.ylabel("Current (pA)")
@@ -785,15 +812,26 @@ def make_iv_curve_fig(a, grid=True):
 
 
 def plot_iv_curve(a, hold_v, i, *plt_args, **plt_kwargs):
-    """A single IV curve"""
+    """A single IV curve
+
+    Keyword arguments, other than those below, are passed to plt.plot.
+
+    :param grid: show a grid (default True)
+    :param same_fig: plot on the current axes (default False)
+    :param ax: matplotlib axes to plot on. If None (default), a new figure
+        is created, unless same_fig is True
+    """
     grid = plt_kwargs.pop("grid", True)
     same_fig = plt_kwargs.pop("same_fig", False)
+    ax = plt_kwargs.pop("ax", None)
     if not len(plt_args):
         plt_args = ("ko-",)
     if "label" not in plt_kwargs:
         plt_kwargs["label"] = "Current"
     if not same_fig:
-        make_iv_curve_fig(a, grid=grid)
+        make_iv_curve_fig(a, grid=grid, ax=ax)
+    elif ax is not None:
+        plt.sca(ax)
     if isinstance(i, dict):
         i = [i[v] for v in hold_v]
     plt.plot(

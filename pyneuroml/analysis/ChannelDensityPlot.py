@@ -210,7 +210,7 @@ def format_float(dens):
         return 0
     if int(dens) == dens:
         return "%i" % dens
-    if dens < 1e-4:
+    if abs(dens) < 1e-4:
         return "%f" % dens
     ff = "%.4f" % (dens)
     if "." in ff:
@@ -258,11 +258,10 @@ def generate_channel_density_plots(
             for cd in cds_for_channel
         ]
 
-        epas = None
-        ena = None
-        ek = None
-        eh = None
-        eca = None
+        # reversal potentials used for each ion: {label: {erev: [ion channels]}}
+        erevs = OrderedDict(
+            (label, OrderedDict()) for label in ["Na", "K", "Ca", "H", "pas"]
+        )
 
         for cd in cds:
             cd_type = cd.__class__.__name__
@@ -298,29 +297,36 @@ def generate_channel_density_plots(
                 "%s mV" % format_float(erev_V * 1000) if hasattr(cd, "erev") else None
             )
 
+            erev_label = {
+                "na": "Na",
+                "k": "K",
+                "ca": "Ca",
+                "h": "H",
+                "non_specific": "pas",
+            }.get(cd.ion)
+            if erev_label is not None and erev is not None:
+                channels_with_erev = erevs[erev_label].setdefault(erev, [])
+                if cd.ion_channel not in channels_with_erev:
+                    channels_with_erev.append(cd.ion_channel)
+
             if cd.ion == "na":
                 if cd.ion_channel not in na_ions:
                     na_ions.append(cd.ion_channel)
-                ena = erev
                 info["ena"] = erev_V
             elif cd.ion == "k":
                 if cd.ion_channel not in k_ions:
                     k_ions.append(cd.ion_channel)
-                ek = erev
                 info["ek"] = erev_V
             elif cd.ion == "ca":
                 if cd.ion_channel not in ca_ions:
                     ca_ions.append(cd.ion_channel)
-                eca = erev
                 info["eca"] = erev_V
             else:
                 if cd.ion_channel not in other_ions:
                     other_ions.append(cd.ion_channel)
                 if cd.ion == "non_specific":
-                    epas = erev
                     info["epas"] = erev_V
                 if cd.ion == "h":
-                    eh = erev
                     info["eh"] = erev_V
 
             if cd.ion_channel in maxes:
@@ -362,21 +368,20 @@ def generate_channel_density_plots(
                 row += 1
 
         if passives_erevs:
-            if ena:
-                sb += add_text(row, "E Na = %s " % ena)
-                row += 1
-            if ek:
-                sb += add_text(row, "E K = %s " % ek)
-                row += 1
-            if eca:
-                sb += add_text(row, "E Ca = %s" % eca)
-                row += 1
-            if eh:
-                sb += add_text(row, "E H = %s" % eh)
-                row += 1
-            if epas:
-                sb += add_text(row, "E pas = %s" % epas)
-                row += 1
+            for label, erevs_for_ion in erevs.items():
+                if len(erevs_for_ion) == 1:
+                    # a single value for this ion: no ambiguity
+                    sb += add_text(
+                        row, "E %s = %s" % (label, next(iter(erevs_for_ion)))
+                    )
+                    row += 1
+                else:
+                    # different values: list which channels use which value
+                    for erev, channels in erevs_for_ion.items():
+                        sb += add_text(
+                            row, "E %s = %s (%s)" % (label, erev, ", ".join(channels))
+                        )
+                        row += 1
 
             for sc in membrane_properties.specific_capacitances:
                 sb += add_text(row, "C (%s) = %s" % (sc.segment_groups, sc.value))

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
 Generate a report on a NeuroML cell: a summary of the cell, the channel
-densities on it, and a plot of the range of conductance densities of each ion
-channel.
+densities on it, a plot of the range of conductance densities of each ion
+channel, and plots of the kinetics (time courses, steady states and IV curves)
+of each ion channel, generated with
+:py:mod:`pyneuroml.analysis.NML2ChannelAnalysis`.
 
-The report can be written to a Markdown file (with the figures saved alongside
-it), or shown in a Jupyter notebook cell, e.g.:
+The report can be written to a Markdown file (with the figures saved in a
+<cell id>_analysis_files folder next to it), or shown in a Jupyter notebook cell, e.g.:
 
 .. code-block:: python
 
@@ -16,8 +18,8 @@ it), or shown in a Jupyter notebook cell, e.g.:
     analysis.write_markdown_report()      # write AWCon.cell.nml.md
 
 On the command line, ``pynml-cellanalysis AWCon.cell.nml`` writes
-AWCon.cell.nml.md (and the figures) to the current directory, or to the
-directory given by ``-targetDirectory``.
+AWCon.cell.nml.md (and the figures, in AWCon_analysis_files/) to the
+directory containing AWCon.cell.nml, or to the directory given by ``-targetDirectory``.
 
 File: pyneuroml/analysis/CellAnalysis.py
 
@@ -29,21 +31,29 @@ import contextlib
 import io
 import logging
 import os
+import tempfile
 import typing
 
+import matplotlib.pyplot as plt
+
 from pyneuroml import pynml
+from pyneuroml.analysis import NML2ChannelAnalysis as nml2_channel_analysis
 from pyneuroml.analysis.ChannelDensityPlot import (
     format_float,
     generate_channel_density_plots,
     get_channel_densities,
 )
+from pyneuroml.pynml import get_value_in_si
+from pyneuroml.utils import get_ion_color
 from pyneuroml.utils.cli import build_namespace
 
 logger = logging.getLogger(__name__)
 
 CELL_ANALYSIS_CLI_DEFAULTS = {
     "cellId": None,
-    "targetDirectory": ".",
+    "targetDirectory": None,
+    "temperature": nml2_channel_analysis.DEFAULTS["temperature"],
+    "noChannelInfo": False,
 }
 
 # A report is a list of blocks: ("markdown", text) or ("image", file path)
@@ -85,7 +95,9 @@ class CellAnalysis:
         self,
         nml_cell_file: str,
         cell_id: typing.Optional[str] = None,
-        target_directory: str = ".",
+        target_directory: typing.Optional[str] = None,
+        temperature: float = nml2_channel_analysis.DEFAULTS["temperature"],
+        include_channel_info: bool = True,
     ):
         """Load the cell.
 
@@ -94,13 +106,26 @@ class CellAnalysis:
         :param cell_id: id of the cell to analyse, required if the file
             contains more than one cell
         :type cell_id: str
-        :param target_directory: directory to save the report and figures in
+        :param target_directory: directory to save the report in; figures are
+            saved in the <cell id>_analysis_files folder inside it. If None,
+            the directory containing nml_cell_file is used
         :type target_directory: str
+        :param temperature: temperature (degC) at which to analyse the ion
+            channel kinetics in the Channel info section
+        :type temperature: float
+        :param include_channel_info: include the Channel info section in the
+            report. This runs a jNeuroML simulation for each ion channel, so
+            can take some time
+        :type include_channel_info: bool
         :raises ValueError: if no cell (or no cell with cell_id) is found, or
             if there are multiple cells and no cell_id is given
         """
         self.nml_cell_file = nml_cell_file
+        if target_directory is None:
+            target_directory = os.path.dirname(os.path.abspath(nml_cell_file))
         self.target_directory = target_directory
+        self.temperature = temperature
+        self.include_channel_info = include_channel_info
         self.nml_doc = pynml.read_neuroml2_file(nml_cell_file)
 
         cells = self.nml_doc.cells + self.nml_doc.cell2_ca_poolses
@@ -121,12 +146,23 @@ class CellAnalysis:
                 raise ValueError(f"No cell with id {cell_id} found in {nml_cell_file}")
             self.cell = matching[0]
 
+    @property
+    def figures_directory(self) -> str:
+        """Directory the figures are saved in: <cell id>_analysis_files in the
+        target directory."""
+        return os.path.join(self.target_directory, f"{self.cell.id}_analysis_files")
+
     # Report contents
 
     def summary_blocks(self) -> typing.List[ReportBlock]:
         """Report blocks with a summary of the cell."""
         buffer = io.StringIO()
-        self.cell.summary(string_buffer=buffer)
+        try:
+            self.cell.summary(string_buffer=buffer)
+        except AttributeError as e:
+            # libNeuroML's Cell.summary fails on cells without (for example)
+            # intracellular properties, after writing the rest of the summary
+            logger.warning(f"Summary of cell {self.cell.id} may be incomplete: {e}")
         return [
             ("markdown", "## Summary"),
             ("markdown", f"```\n{buffer.getvalue().strip()}\n```"),
@@ -135,16 +171,16 @@ class CellAnalysis:
     def channel_blocks(self) -> typing.List[ReportBlock]:
         """Report blocks with the channel density plot and tables.
 
-        Generates the channel density SVG in the target directory.
+        Generates the channel density SVG in the figures directory.
         """
-        os.makedirs(self.target_directory, exist_ok=True)
+        os.makedirs(self.figures_directory, exist_ok=True)
         # generate_channel_density_plots prints the SVG contents: hide this
         with contextlib.redirect_stdout(io.StringIO()):
             svg_files, all_info = generate_channel_density_plots(
                 self.nml_cell_file,
                 text_densities=True,
                 passives_erevs=True,
-                target_directory=self.target_directory,
+                target_directory=self.figures_directory,
             )
         # one file is generated per cell: when there are several cells, the
         # file names include the cell id
@@ -155,6 +191,9 @@ class CellAnalysis:
         blocks: typing.List[ReportBlock] = [("markdown", "## Channel densities")]
         for svg_file in svg_files:
             blocks.append(("image", svg_file))
+
+        # tables: shown in a collapsed <details> section under the plot
+        table_blocks: typing.List[ReportBlock] = []
 
         # all channel densities on the cell
         rows = []
@@ -185,7 +224,7 @@ class CellAnalysis:
                         location,
                     ]
                 )
-        blocks.append(
+        table_blocks.append(
             (
                 "markdown",
                 _md_table(
@@ -214,8 +253,8 @@ class CellAnalysis:
             if isinstance(value, dict)
         ]
         if ranges:
-            blocks.append(("markdown", "### Conductance density ranges"))
-            blocks.append(
+            table_blocks.append(("markdown", "### Conductance density ranges"))
+            table_blocks.append(
                 ("markdown", _md_table(["Ion channel", "Min", "Max"], ranges))
             )
 
@@ -235,8 +274,242 @@ class CellAnalysis:
                 group = key[len("specific_capacitance_") :]
                 passives.append([f"C ({group})", _si_to_str(value, 1e2, "µF/cm²")])
         if passives:
-            blocks.append(("markdown", "### Reversal potentials and capacitances"))
-            blocks.append(("markdown", _md_table(["Property", "Value"], passives)))
+            table_blocks.append(
+                ("markdown", "### Reversal potentials and capacitances")
+            )
+            table_blocks.append(
+                ("markdown", _md_table(["Property", "Value"], passives))
+            )
+
+        # a single block, so the <details> element is not split when displayed
+        # in a notebook. It is collapsed until clicked.
+        tables_md = "\n\n".join(content for _, content in table_blocks)
+        blocks.append(
+            (
+                "markdown",
+                f"<details>\n<summary>More info</summary>\n\n{tables_md}\n\n</details>",
+            )
+        )
+
+        return blocks
+
+    def _find_ion_channels(self) -> typing.Dict[str, typing.Any]:
+        """Find the definitions of ion channels included by the cell file.
+
+        :returns: dictionary of ion channel id: ion channel object, with the
+            file it was loaded from set as its "file" attribute
+        """
+        base_dir = os.path.dirname(os.path.abspath(self.nml_cell_file))
+        candidate_files = [
+            os.path.join(base_dir, inc.href) for inc in self.nml_doc.includes
+        ]
+        # channels may also be defined in the cell file itself
+        candidate_files.append(os.path.abspath(self.nml_cell_file))
+
+        channels = {}  # type: typing.Dict[str, typing.Any]
+        for channel_file in candidate_files:
+            if not os.path.isfile(channel_file):
+                continue
+            try:
+                found = nml2_channel_analysis.get_channels_from_channel_file(
+                    channel_file
+                )
+            except ValueError:
+                # no channels in this file
+                continue
+            for channel in found:
+                # first definition found wins: includes before the cell file
+                channels.setdefault(channel.id, channel)
+        return channels
+
+    def _analyse_channel(
+        self, channel: typing.Any, erev_mv: float, ion: str, run_dir: str
+    ) -> typing.List[str]:
+        """Run the NML2ChannelAnalysis simulations for a channel, and save a
+        2x2 grid of plots of its time course(s) and steady state(s) (top row)
+        and its currents at clamped potentials and IV curves (bottom row).
+
+        :param channel: ion channel object, with a "file" attribute
+        :param erev_mv: reversal potential (mV) to use for the IV curves
+        :param ion: ion of the channel, for the colour of the reversal
+            potential line on the IV curves
+        :param run_dir: directory to generate and run the LEMS files in
+        :returns: list of figure files (one, with the grid of plots)
+        """
+        a = build_namespace(
+            nml2_channel_analysis.DEFAULTS,
+            temperature=self.temperature,
+            erev=erev_mv,
+            ivCurve=True,
+        )
+        figures = []
+        # NML2ChannelAnalysis writes its LEMS files to OUTPUT_DIR and some
+        # data files to the working directory: keep both in run_dir
+        old_output_dir = nml2_channel_analysis.OUTPUT_DIR
+        old_cwd = os.getcwd()
+        try:
+            nml2_channel_analysis.OUTPUT_DIR = run_dir
+            os.chdir(run_dir)
+            lems_file = nml2_channel_analysis.make_lems_file(channel, a)
+            results = pynml.run_lems_with_jneuroml(
+                lems_file,
+                nogui=True,
+                load_saved_data=True,
+                plot=False,
+                verbose=False,
+                exit_on_fail=False,
+            )
+            if not results:
+                raise RuntimeError(f"jNeuroML failed to run {lems_file}")
+
+            iv_data = nml2_channel_analysis.compute_iv_curve(channel, a, results)
+
+            # 2x2 grid: time course & steady state on top, clamp currents &
+            # IV curves below
+            fig, axes = plt.subplots(2, 2, figsize=(12, 9))
+            nml2_channel_analysis.plot_kinetics(channel, a, results, ax=axes[0, 0])
+            axes[0, 0].set_title("Time course(s)")
+            nml2_channel_analysis.plot_steady_state(
+                channel, a, results, ax=axes[0, 1]
+            )
+            axes[0, 1].set_title("Steady state(s)")
+            nml2_channel_analysis.plot_iv_curve_vm(
+                channel,
+                a,
+                iv_data["hold_v"],
+                iv_data["times"],
+                iv_data["currents"],
+                ax=axes[1, 0],
+            )
+            axes[1, 0].set_title("Currents at clamped potentials")
+            nml2_channel_analysis.plot_iv_curve(
+                a,
+                iv_data["hold_v"],
+                iv_data["i_peak"],
+                "ko-",
+                label="Peak currents",
+                ax=axes[1, 1],
+            )
+            nml2_channel_analysis.plot_iv_curve(
+                a,
+                iv_data["hold_v"],
+                iv_data["i_steady"],
+                "ro-",
+                same_fig=True,
+                label="Steady state currents",
+                ax=axes[1, 1],
+            )
+            axes[1, 1].axvline(
+                erev_mv,
+                color=get_ion_color(ion),
+                linestyle="--",
+                label=f"E {ion} = {erev_mv} mV",
+            )
+            axes[1, 1].legend(loc=2)
+            axes[1, 1].set_title("IV curves")
+
+            fig.suptitle(
+                f"{channel.id} at {self.temperature} degC (erev for IV: {erev_mv} mV)"
+            )
+            fig.tight_layout()
+            path = os.path.join(
+                os.path.abspath(self.figures_directory), f"{channel.id}.png"
+            )
+            fig.savefig(path, bbox_inches="tight")
+            figures.append(path)
+        finally:
+            nml2_channel_analysis.OUTPUT_DIR = old_output_dir
+            os.chdir(old_cwd)
+            # don't leave figures open (they would be shown by notebooks)
+            plt.close("all")
+        return figures
+
+    def channel_info_blocks(self) -> typing.List[ReportBlock]:
+        """Report blocks with information on each ion channel on the cell: its
+        definition, and plots of its time course(s), steady state(s) and IV
+        curves.
+
+        Runs a jNeuroML simulation for each ion channel (using
+        :py:mod:`pyneuroml.analysis.NML2ChannelAnalysis`), and saves the plots
+        in the figures directory.
+        """
+        os.makedirs(self.figures_directory, exist_ok=True)
+        channel_densities = get_channel_densities(self.cell)
+        definitions = self._find_ion_channels()
+
+        # order channels by ion, as in the channel density plot
+        ion_order = {"na": 0, "k": 1, "ca": 2}
+        ion_channels = sorted(
+            channel_densities.keys(),
+            key=lambda ch: ion_order.get(channel_densities[ch][0].ion, 3),
+        )
+
+        blocks: typing.List[ReportBlock] = [
+            ("markdown", "## Channel info"),
+            (
+                "markdown",
+                f"Ion channel kinetics at T = {self.temperature} degC, "
+                f"[Ca2+] = {nml2_channel_analysis.DEFAULTS['caConc']} mM. "
+                "IV curves use the reversal potential of the channel on this "
+                "cell (0 mV if none is set, e.g. for Nernst channel densities).",
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as run_dir:
+            for ion_channel in ion_channels:
+                cds = channel_densities[ion_channel]
+                blocks.append(("markdown", f"### {ion_channel}"))
+
+                channel = definitions.get(ion_channel)
+                if channel is None:
+                    blocks.append(
+                        (
+                            "markdown",
+                            "Definition of this ion channel not found in the "
+                            "files included by the cell file.",
+                        )
+                    )
+                    continue
+
+                details = [
+                    f"**Ion:** {cds[0].ion}",
+                    f"**Defined in:** `{os.path.basename(channel.file)}`",
+                    "**Conductance:** "
+                    + nml2_channel_analysis.get_conductance_expression(channel),
+                ]
+                if channel.notes:
+                    details.append(f"**Notes:** {channel.notes.strip()}")
+                blocks.append(("markdown", "  \n".join(details)))
+
+                if len(nml2_channel_analysis.get_channel_gates(channel)) == 0:
+                    blocks.append(
+                        (
+                            "markdown",
+                            "Passive channel (no gates): no kinetics to plot.",
+                        )
+                    )
+                    continue
+
+                erevs = [
+                    get_value_in_si(cd.erev)
+                    for cd in cds
+                    if getattr(cd, "erev", None) is not None
+                ]
+                erev_mv = float(format_float(erevs[0] * 1000)) if erevs else 0.0
+
+                self.print_(f"Analysing ion channel {ion_channel}")
+                try:
+                    figures = self._analyse_channel(
+                        channel, erev_mv, cds[0].ion, run_dir
+                    )
+                except Exception as e:
+                    logger.warning(f"Could not analyse ion channel {ion_channel}: {e}")
+                    blocks.append(
+                        ("markdown", f"Could not analyse this ion channel: {e}")
+                    )
+                    continue
+                for figure in figures:
+                    blocks.append(("image", figure))
 
         return blocks
 
@@ -253,6 +526,7 @@ class CellAnalysis:
             ]
             + self.summary_blocks()
             + self.channel_blocks()
+            + (self.channel_info_blocks() if self.include_channel_info else [])
         )
 
     # Output
@@ -299,8 +573,9 @@ class CellAnalysis:
     def write_markdown_report(self, md_file: typing.Optional[str] = None) -> str:
         """Write the full report to a Markdown file.
 
-        Figures are saved in the target directory, and linked to from the
-        Markdown file with relative paths.
+        Figures are saved in the figures directory (<cell id>_analysis_files
+        in the target directory), and linked to from the Markdown file with
+        relative paths.
 
         :param md_file: path of the Markdown file to write. If None,
             <target directory>/<NeuroML file name>.md is used
@@ -312,6 +587,7 @@ class CellAnalysis:
                 self.target_directory, os.path.basename(self.nml_cell_file) + ".md"
             )
         md_dir = os.path.dirname(os.path.abspath(md_file))
+        os.makedirs(md_dir, exist_ok=True)
 
         parts = []
         for kind, content in self.report_blocks():
@@ -335,7 +611,8 @@ def cell_analysis_process_args():
     parser = argparse.ArgumentParser(
         description=(
             "Generate a Markdown report on a NeuroML cell (<file>.md), with "
-            "summary information, its channel densities, and a channel density plot"
+            "summary information, its channel densities, a channel density plot, "
+            "and plots of the kinetics of each ion channel"
         )
     )
 
@@ -357,7 +634,28 @@ def cell_analysis_process_args():
         type=str,
         metavar="<directory>",
         default=CELL_ANALYSIS_CLI_DEFAULTS["targetDirectory"],
-        help="Directory to save the Markdown report and figures in",
+        help=(
+            "Directory to save the Markdown report and figures in "
+            "(default: the directory containing the NeuroML file)"
+        ),
+    )
+
+    parser.add_argument(
+        "-temperature",
+        type=float,
+        metavar="<temperature>",
+        default=CELL_ANALYSIS_CLI_DEFAULTS["temperature"],
+        help="Temperature (degC) at which to analyse the ion channel kinetics",
+    )
+    parser.add_argument(
+        "-noChannelInfo",
+        action="store_true",
+        default=CELL_ANALYSIS_CLI_DEFAULTS["noChannelInfo"],
+        help=(
+            "Do not include the Channel info section (time courses, steady "
+            "states and IV curves of each ion channel), which needs a jNeuroML "
+            "simulation per channel"
+        ),
     )
 
     return parser.parse_args()
@@ -370,7 +668,11 @@ def cell_analysis_runner(a=None, **kwargs) -> str:
     """
     a = build_namespace(CELL_ANALYSIS_CLI_DEFAULTS, a, **kwargs)
     analysis = CellAnalysis(
-        a.nml_file, cell_id=a.cell_id, target_directory=a.target_directory
+        a.nml_file,
+        cell_id=a.cell_id,
+        target_directory=a.target_directory,
+        temperature=a.temperature,
+        include_channel_info=not a.no_channel_info,
     )
     return analysis.write_markdown_report()
 

@@ -12,7 +12,10 @@ import unittest
 
 import neuroml.loaders as loaders
 
-from pyneuroml.analysis.NML2ChannelAnalysis import get_ks_channel_states
+from pyneuroml.analysis.NML2ChannelAnalysis import (
+    get_channel_gates,
+    get_ks_channel_states,
+)
 
 
 class TestChannelAnalysis(unittest.TestCase):
@@ -60,3 +63,31 @@ class TestChannelAnalysis(unittest.TestCase):
             self.assertIn("n", list(info.keys()))
             self.assertGreater(len(info["n"]), 0)
             self.assertDictEqual(info, result_dict[ion_channel_ks.id])
+
+    def test_get_channel_gates_fractional(self):
+        """Sub gates of fractional gates are returned, whether the gate is a
+        <gateFractional> or a <gate type="gateFractional">"""
+        ionchannel_nml_string = textwrap.dedent("""\
+        <neuroml xmlns="http://www.neuroml.org/schema/neuroml2" id="frac">
+            <ionChannelHH id="chan" species="k" conductance="10pS">
+                <gate id="m" instances="3" type="gateHHtauInf">
+                    <timeCourse type="fixedTimeCourse" tau="1ms"/>
+                    <steadyState type="HHSigmoidVariable" rate="1" midpoint="0mV" scale="10mV"/>
+                </gate>
+                <gate id="h" instances="1" type="gateFractional">
+                    <subGate id="hf" fractionalConductance="0.7">
+                        <timeCourse type="fixedTimeCourse" tau="1ms"/>
+                        <steadyState type="HHSigmoidVariable" rate="1" midpoint="-50mV" scale="-5mV"/>
+                    </subGate>
+                    <subGate id="hs" fractionalConductance="0.3">
+                        <timeCourse type="fixedTimeCourse" tau="10ms"/>
+                        <steadyState type="HHSigmoidVariable" rate="1" midpoint="-50mV" scale="-5mV"/>
+                    </subGate>
+                </gate>
+            </ionChannelHH>
+        </neuroml>
+        """)
+        doc = loaders.read_neuroml2_string(ionchannel_nml_string)
+        self.assertEqual(
+            get_channel_gates(doc.ion_channel_hhs[0]), ["m", "h/hf", "h/hs"]
+        )

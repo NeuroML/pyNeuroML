@@ -350,3 +350,30 @@ class TestChannelDensityPlotsSmallCell(unittest.TestCase):
         self.assertEqual(
             rows, ["NaChan", "KChanHigh", "KChan", "KChanLow", "CaChan", "LeakChan"]
         )
+
+    def test_generate_channel_density_plots_erevs(self):
+        """Reversal potentials are listed per channel only when they differ."""
+        cell = _make_cell()
+        cell.biophysical_properties.membrane_properties.channel_densities.append(
+            neuroml.ChannelDensity(
+                id="nca_soma",
+                ion_channel="NcaChan",
+                cond_density="1 S_per_m2",
+                erev="30 mV",
+                segment_groups="soma_group",
+                ion="non_specific",
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nml_file = _write_doc(tmpdir, [cell])
+            svg_files, _ = generate_channel_density_plots(
+                nml_file, passives_erevs=True, target_directory=tmpdir
+            )
+            with open(svg_files[0]) as f:
+                svg = f.read()
+
+        # one value for K (two channels): shown once, without channel names
+        self.assertIn(">E K = -77 mV<", svg)
+        # two values for non specific channels: shown per channel
+        self.assertIn(">E pas = -54.3 mV (LeakChan)<", svg)
+        self.assertIn(">E pas = 30 mV (NcaChan)<", svg)
