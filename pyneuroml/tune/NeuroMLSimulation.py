@@ -58,7 +58,7 @@ class NeuroMLSimulation(object):
                 plt.ylabel("Voltage [mV]")
 
         else:
-            logger.warning("First you have to 'go()' the simulation.", True)
+            logger.warning("First you have to 'go()' the simulation.")
         plt.show()
 
     def go(self):
